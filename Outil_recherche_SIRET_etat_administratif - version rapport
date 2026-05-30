@@ -1,0 +1,228 @@
+<?php
+
+/* Authentification */
+$api_key = 'Inserervotrecle'; // Clé API de l'application
+$api_base = 'https://api.insee.fr/api-sirene/3.11'; // URL d'appel à l'API
+
+$nbParPage = 1000; //Déclaration variable du nombre de résultats par page
+
+/* Fonction pour vérifier si un SIRET existe */
+function VerifierSiret($siret, $api_key){
+    global $api_base;
+    $url_recherche_siret = "$api_base/siret/$siret"; //URL complète pour chercher ce SIRET
+
+    // Préparer requête cURL (= client URL)
+    $requete_Curl = curl_init($url_recherche_siret); // Initialiser une session cURL
+    curl_setopt($requete_Curl, CURLOPT_RETURNTRANSFER, true); // Pour récupérer le contenu de la requête appelée
+    curl_setopt($requete_Curl, CURLOPT_HTTPHEADER, ["X-INSEE-Api-Key-Integration: $api_key" // Récupération des infos de l'en-tête
+    ]);
+
+    // Exécution de la requête et récupération de la réponse
+    $reponse_requete = curl_exec($requete_Curl);
+    $code_HTTP = curl_getinfo($requete_Curl, CURLINFO_HTTP_CODE);
+
+    // Fermture de la requête
+    curl_close($requete_Curl);
+
+    // Retourne les données si SIRET trouvé
+    return $code_HTTP == 200 ? json_decode($reponse_requete, true) : false;
+}
+
+/* Fonction pour la recherche multicritère pour récupérer un numéro SIRET */
+function RechercheSiret($criteres, $api_key, $page = 1, $nbParPage = 1000){
+    global $api_base;
+    //Construction du paramètre q, indispensable pour une requête multicritère (voir documentation API Sirene)
+    $conditions = []; 
+    foreach($criteres as $champ => $valeur) {
+        $valeur = trim($valeur);
+        $valeur = str_replace('"', '', $valeur); // sécurité
+        $conditions[] = $champ . ':"' . $valeur . '"';
+    }
+    
+    $q = implode(' AND ', $conditions); //Assemblage avec connecteur 'AND', tableau trasnformé en chaîne de caractère
+
+    // Calcul pagination
+    $debut_pagination = ($page -1) * $nbParPage;
+
+    //Convertir les paramètres de recherche en un format compatible avec une requête HTTP de type POST
+    $postFields = http_build_query([
+        'q' => $q,
+        'debut' => $debut_pagination,
+        'nombre' => $nbParPage
+    ]);
+
+    // Préparation de la requête POST cURL
+    $requete_Curl = curl_init($api_base . '/siret');
+    curl_setopt($requete_Curl, CURLOPT_POST, true); // Préciser que c'est une requête POST
+    curl_setopt($requete_Curl, CURLOPT_HTTPHEADER, ["X-INSEE-Api-Key-Integration: $api_key"
+    ]); // En-tête conforme à la documentation de API Sirene
+    curl_setopt($requete_Curl, CURLOPT_POSTFIELDS, $postFields); // tableau de paramètres à assigner à une requête POST (tableau associatif), envoi du corps de la requête
+    curl_setopt($requete_Curl, CURLOPT_RETURNTRANSFER, true); // Récupération de la réponse dans une variable
+
+    // Exécuter la requête
+    $reponse_requete = curl_exec($requete_Curl);
+    $code_HTTP = curl_getinfo($requete_Curl, CURLINFO_HTTP_CODE);
+
+    // Fermer la requête
+    curl_close($requete_Curl);
+
+    //Gestion des erreurs
+    if ($code_HTTP !== 200) {
+        echo "<pre>Erreur API ($code_HTTP)</pre>";
+        echo "<pre>$reponse_requete</pre>";
+        return [];
+    }
+
+    $resultats_Siret_Etablissement = json_decode($reponse_requete, true); //Conversion JSON en tableau PHP
+    return [
+        'etablissements' => $resultats_Siret_Etablissement['etablissements'] ?? [],
+        'total' => $resultats_Siret_Etablissement['total'] ?? 0
+    ];
+}
+
+/* Traitement du formulaire */
+$verification_resulat = null;  // Pour sotcker le résultat de la vérification par numéro SIRET
+$recherche_resultat = []; // Tableau qui contiendra les entreprises trouvées
+$criteres = [];
+
+if($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if(!empty($_POST['siret'])) {
+        //Vérification par Siret
+        $verification_resulat = VerifierSiret($_POST['siret'], $api_key);
+    } else {
+        //Recherche multicritère
+        $criteres = [];
+        $champs_formulaire = [
+            'denominationUniteLegale', //Nom officiel de l'entreprise
+            'numeroVoieEtablissement',
+            'typeVoieEtablissement',
+            'libelleVoieEtablissement',
+            'codePostalEtablissement',
+            'libelleCommuneEtablissement',
+            'activitePrincipaleNAF25Etablissement'
+        ];
+
+        foreach($champs_formulaire as $champ) {
+            if(!empty($_POST[$champ])) $criteres[$champ] = $_POST[$champ];
+        }
+
+        //Pagination
+        $page = isset($_POST['page']) ? (int)$_POST['page'] : 1;
+        $nbParPage = 1000;
+
+        if($criteres){
+            $resultat = RechercheSiret($criteres, $api_key, $page, $nbParPage); //Appel de la fonction RechercheSiret
+            $recherche_resultat = $resultat ['etablissements'];
+            $total_resultats = $resultat['total']; // pour générer les boutons de page
+        }
+    }
+}
+?>
+
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title> Outil de recherche SIRET </title>
+    <style>
+        body { font-family: Arial; max-width: 900px; margin: auto; padding: 20px; }
+        form { margin-bottom: 30px; }
+        label { display:block; margin-top:10px; }
+        input { width: 100%; padding:5px; margin-top:3px; }
+        button { margin-top:10px; padding:8px 15px; }
+        .result { background:#f0f0f0; padding:10px; margin-top:10px; border-radius:5px; }
+    </style>
+</head>
+<body>
+    <h1> Outil de recherche SIRET </h1>
+    <h2> Vérifier un SIRET </h2>
+    <form method="POST">
+        <label>SIRET : <input type="text" name="siret" placeholder="Ex : 12345678901234"></label>
+        <button type="submit">Vérifier</button>
+    </form>
+
+     <?php
+    if($verification_resulat !== null){
+        if($verification_resulat){
+            $etablissement = $verification_resulat['etablissement'];
+
+            $nom = $etablissement['uniteLegale']['denominationUniteLegale'] ?? 'Non disponible';
+            $siret = $etablissement['siret'] ?? 'Non disponible';
+            $adresse = ($etablissement['adresseEtablissement']['numeroVoieEtablissement'] ?? '') . ' ' .
+                    ($etablissement['adresseEtablissement']['typeVoieEtablissement'] ?? '') . ' ' .
+                    ($etablissement['adresseEtablissement']['libelleVoieEtablissement'] ?? '') . ', ' .
+                    ($etablissement['adresseEtablissement']['codePostalEtablissement'] ?? '') . ' ' .
+                    ($etablissement['adresseEtablissement']['libelleCommuneEtablissement'] ?? '');
+
+            // Récupération de l'état administratif
+            $etat = $etablissement['etatAdministratifEtablissement'] ?? 'inconnu';
+            $labelEtat = ($etat === 'A') ? 'Ouvert' : (($etat === 'F') ? 'Fermé' : 'État inconnu');
+
+            echo "<div class='result'>";
+            echo "<strong>Nom :</strong> $nom<br>";
+            echo "<strong>SIRET :</strong> $siret<br>";
+            echo "<strong>Adresse :</strong> $adresse<br>";
+            echo "<strong>État administratif :</strong> $labelEtat<br>";
+            echo "</div>";
+
+        } else {
+            echo "<div class='result'>SIRET non trouvé</div>";
+        }
+    }
+    ?>
+
+    <h2> Trouver un SIRET par la recherche multicritère </h2>
+    <form method="POST">
+        <label>Nom de l'entreprise : <input type="text" name="denominationUniteLegale"></label>
+        <label>Numéro de voie : <input type="text" name="numeroVoieEtablissement"></label>
+        <label>Type de voie (avenue, rue...): <input type="text" name="typeVoieEtablissement"></label>
+        <label>Nom de la voie: <input type="text" name="libelleVoieEtablissement"></label>
+        <label>Code postal: <input type="text" name="codePostalEtablissement"></label>
+        <label>Ville: <input type="text" name="libelleCommuneEtablissement"></label>
+        <label>Activité principale (code APE/NAF): <input type="text" name="activitePrincipaleNAF25Etablissement"></label>
+        <button type="submit">Rechercher</button>
+    </form>
+
+    <?php
+        if($recherche_resultat) {
+            echo "<div class='result'>";
+            foreach ($recherche_resultat as $etablissement) {
+                echo "<strong>Nom :</strong> ".$etablissement['uniteLegale']['denominationUniteLegale']."<br>";
+                echo "<strong>SIRET :</strong> ".$etablissement['siret']."<br>";
+                echo "<strong>Adresse :</strong> ".
+                ($etablissement['adresseEtablissement']['numeroVoieEtablissement'] ?? '')." ".
+                ($etablissement['adresseEtablissement']['typeVoieEtablissement'] ?? '')." ".
+                ($etablissement['adresseEtablissement']['libelleVoieEtablissement'] ?? '').", ".
+                ($etablissement['adresseEtablissement']['codePostalEtablissement'] ?? '')." ".
+                ($etablissement['adresseEtablissement']['libelleCommuneEtablissement'] ?? '')."<br><br>";
+            }
+            echo "</div>";
+            if (!empty($recherche_resultat)) {
+                if (count($recherche_resultat) === $nbParPage) {
+                    echo "<div class='result'><strong>Pages :</strong>";
+                    // page précédente
+                    if ($page > 1) {
+                        echo "<form method='POST' style='display:inline'>";
+                        echo "<input type='hidden' name='page' value='".($page-1)."'>";
+                        foreach ($criteres as $champ => $valeur) {
+                            echo "<input type='hidden' name='$champ' value='".htmlspecialchars($valeur)."'>";
+                        }
+                        echo "<button type='submit'>⬅ Précédent</button></form>";
+                    }
+
+                    //page suivante
+                    echo "<form method='POST' style='display:inline'>";
+                    echo "<input type='hidden' name='page' value='".($page+1)."'>";
+                    foreach ($criteres as $champ => $valeur) {
+                        echo "<input type='hidden' name='$champ' value='".htmlspecialchars($valeur)."'>";
+                    }
+                    echo "<button type='submit'>Suivant</button></form>";
+                    echo "</div>";
+                }
+            }
+        } elseif ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($_POST['siret'])) {
+            echo "<div class='result'>Aucune entreprise trouvée.</div>";
+        }
+    ?>
+</body>
+</html>
